@@ -1,0 +1,5 @@
+torch==2.8.0
+torchaudio==2.8.0
+# OmniVoice (local clone, editable install; pulls in transformers, accelerate, soundfile, etc.)
+-e ./OmniVoice
+soundfile
