@@ -3,3 +3,5 @@ torchaudio==2.8.0
 # OmniVoice (local clone, editable install; pulls in transformers, accelerate, soundfile, etc.)
 -e ./OmniVoice
 soundfile
+# Dataset gathering (ffmpeg must also be installed)
+yt-dlp[default]
