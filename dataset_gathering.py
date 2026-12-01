@@ -12,6 +12,7 @@ Outputs, all under the data directory:
 Examples:
     python dataset_gathering.py --add-fields        # add the new fields to youtube.json
     python dataset_gathering.py                     # download rights-cleared videos
+    python dataset_gathering.py --single-speaker true --dialect iranian_standard
     python dataset_gathering.py --captions-only
     python dataset_gathering.py --proxy socks5://127.0.0.1:1080
 """
@@ -148,7 +149,9 @@ class YtDlp:
         return proc.stdout
 
     def info(self, url):
-        return json.loads(self.run(["-J", "--ignore-no-formats-error", url]))
+        # No --ignore-no-formats-error here: it turns a blocked request (bot check, private
+        # video) into a normal-looking result with no captions.
+        return json.loads(self.run(["-J", url]))
 
 
 # --------------------------------------------------------------------------- captions
@@ -323,6 +326,25 @@ def gather_video(ytdlp, entry, video_id, data_dir, args):
     return "done", record
 
 
+def update_entries(entries, values):
+    """Add missing fields to entries that have a link, and fill unset ones from values.
+
+    Values already chosen for a video are kept. Returns the number of changed entries.
+    """
+    changed = 0
+    for entry in entries:
+        if not str(entry.get("link") or "").strip():
+            continue
+        before = dict(entry)
+        for key, default in ENTRY_DEFAULTS.items():
+            entry.setdefault(key, default)
+        for key, value in values.items():
+            if entry[key] in (None, "", "unknown"):
+                entry[key] = value
+        changed += entry != before
+    return changed
+
+
 def sync_speakers(data_dir, entries):
     """Add new speakers to speakers.json and refresh their video lists; keep manual edits."""
     path = data_dir / "speakers.json"
@@ -363,6 +385,11 @@ def main():
     parser.add_argument("--list", type=Path, help="video list (default: <data-dir>/youtube.json)")
     parser.add_argument("--add-fields", action="store_true",
                         help="add missing fields to entries that have a link, then exit")
+    parser.add_argument("--single-speaker", choices=["true", "false"],
+                        help="set single_speaker on videos where it is not set yet")
+    parser.add_argument("--dialect",
+                        choices=["iranian_standard", "tehrani_colloquial", "other", "unknown"],
+                        help="set dialect on videos where it is not set yet")
     parser.add_argument("--allow-uncleared-rights", action="store_true",
                         help="also download videos whose rights_status is not approved "
                              "(they are still rejected at export)")
@@ -383,17 +410,20 @@ def main():
     if entries is None:
         raise SystemExit(f"Video list not found: {list_path}")
 
-    if args.add_fields:
-        changed = 0
-        for entry in entries:
-            if str(entry.get("link") or "").strip():
-                missing = {k: v for k, v in ENTRY_DEFAULTS.items() if k not in entry}
-                entry.update(missing)
-                changed += bool(missing)
-        write_json(list_path, entries)
-        sync_speakers(data_dir, entries)
-        print(f"Added fields to {changed} entries in {list_path}")
-        return
+    values = {}
+    if args.single_speaker:
+        values["single_speaker"] = args.single_speaker == "true"
+    if args.dialect:
+        values["dialect"] = args.dialect
+
+    if args.add_fields or values:
+        changed = update_entries(entries, values)
+        if changed:
+            write_json(list_path, entries)
+        print(f"Updated fields in {changed} entries of {list_path}")
+        if args.add_fields:
+            sync_speakers(data_dir, entries)
+            return
 
     ytdlp = YtDlp(args)
     counts, seen = {}, set()
@@ -433,9 +463,14 @@ def main():
             status, _ = gather_video(ytdlp, entry, video_id, data_dir, args)
         except (YtDlpError, json.JSONDecodeError, OSError) as error:
             print(f"  failed: {error}")
+            count("failed")
+            if "not a bot" in str(error):
+                # Every further request would be refused too, and may prolong the block.
+                print("  stopping: YouTube wants a signed-in session. Rerun with "
+                      "--cookies-from-browser chrome (or firefox, safari), or change network.")
+                break
             if re.search(r"reset by peer|timed out|resolve|Unable to download", str(error), re.I):
                 print("  hint: check that YouTube is reachable; --proxy sets a proxy for yt-dlp")
-            count("failed")
             continue
 
         count(status)
