@@ -143,15 +143,30 @@ class YtDlp:
 
     def run(self, extra):
         proc = subprocess.run(self.base + self.common + extra, capture_output=True, text=True)
+        self.last_stderr = proc.stderr
         if proc.returncode != 0:
-            errors = [ln for ln in proc.stderr.splitlines() if ln.startswith("ERROR")]
-            raise YtDlpError("\n".join(errors or proc.stderr.splitlines()[-3:]))
+            lines = proc.stderr.splitlines()
+            errors = [ln for ln in lines if ln.startswith("ERROR")]
+            # The warnings printed before an error often say why it happened.
+            warnings = [ln for ln in lines if ln.startswith("WARNING")][-2:]
+            raise YtDlpError("\n".join((errors + warnings) if errors else lines[-3:]))
         return proc.stdout
 
     def info(self, url):
-        # No --ignore-no-formats-error here: it turns a blocked request (bot check, private
-        # video) into a normal-looking result with no captions.
-        return json.loads(self.run(["-J", url]))
+        # The flag lets captions be read even when no audio stream is offered.
+        return json.loads(self.run(["-J", "--ignore-no-formats-error", url]))
+
+    def reason(self):
+        """The warnings yt-dlp printed on its last call, which usually explain a blocked request."""
+        return "\n".join(ln for ln in self.last_stderr.splitlines() if ln.startswith("WARNING"))
+
+
+def has_media(info):
+    """True if YouTube offered any audio or video stream (not just storyboard images)."""
+    return any(
+        f.get("acodec") not in (None, "none") or f.get("vcodec") not in (None, "none")
+        for f in info.get("formats") or []
+    )
 
 
 # --------------------------------------------------------------------------- captions
@@ -268,6 +283,10 @@ def gather_video(ytdlp, entry, video_id, data_dir, args):
         return "live_or_upcoming", None
 
     tracks = select_captions(info)
+    if not tracks and not has_media(info):
+        # A blocked request (bot check, login required) looks the same as a video without
+        # captions, so report it as a failure instead of recording "no captions".
+        raise YtDlpError("YouTube returned no captions and no streams.\n" + ytdlp.reason())
     language = info.get("language")
     if language and not language.lower().startswith("fa"):
         print(f"  warning: YouTube labels this video's language as '{language}', not Persian")
